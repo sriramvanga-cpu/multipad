@@ -6,19 +6,28 @@ struct MultipadApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        MenuBarExtra("Multipad", systemImage: "rectangle.and.hand.point.up.left.fill") {
-            Button("Settings…") { delegate.showSettings() }.keyboardShortcut(",")
-            Divider()
-            Button("Quit Multipad") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        MenuBarExtra {
+            VStack(spacing: 0) {
+                SettingsView(settings: delegate.settings)
+                Divider()
+                Button("Quit Multipad") { NSApp.terminate(nil) }.keyboardShortcut("q").padding(12)
+            }
+            // Large text settings leave less room than that, and Quit is at the bottom.
+            .frame(height: min(660, (NSScreen.screens.map(\.visibleFrame.height).min() ?? 660) - 20))
+        } label: {
+            Image(systemName: "rectangle.and.hand.point.up.left.fill").accessibilityLabel("Multipad")
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let settings = Settings()
+    let settings = Settings()
     private let pointer = Pointer()
     private let haptics = Haptics()
     private let actions = Actions()
+    private let appSwitcher = AppSwitcher()
+    private lazy var pageJump = PageJump(pointer: pointer, display: actions.levelDisplay)
     /// Each trackpad has its own size and its own fingers.
     private var engines: [Trackpad.Device: EdgeEngine] = [:]
     private var silence: Timer?
@@ -48,9 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         pointer.release()
+        pageJump.stopMeasuring()
     }
 
-    func showSettings() {
+    private func showSettings() {
         if window == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(settings: settings)))
             window.title = "Multipad"
@@ -71,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var engine = engines[device] ?? EdgeEngine()
         engine.size = size
         engine.edgeWidth = config.edgeWidth
-        engine.stepDistance = { config.stepDistance / Double(config[$0, $1].action.stepsPerTick) }
+        engine.stepDistance = config.stepDistance
         engine.edges = config.edgesInUse
         // A mouse button that is already down means a click or a drag, so leave that alone.
         let armed = config.holdKeys.contains(where: \.isDown) && (engine.isActive || NSEvent.pressedMouseButtons == 0)
@@ -91,20 +101,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handle(_ event: EdgeEngine.Event, on device: Trackpad.Device) {
+        let config = settings.config
         switch event {
         case .began:
             pointer.hold()
         case .step(let edge, let gesture, let index):
-            let assignment = settings.config[edge, gesture]
-            if index == 0 || assignment.action.alwaysRepeats || assignment.repeats {
-                run(assignment, step: index, on: device)
+            // The next app or desktop is to the right, or further down on the sides.
+            let isNext = (gesture == .forward) != edge.isSide
+            switch config.mode(of: edge) {
+            case .slide:
+                let assignment = config[edge, gesture]
+                if index == 0 || assignment.action.alwaysRepeats || assignment.repeats {
+                    run(assignment, step: index, on: device)
+                }
+            case .apps:
+                guard !actions.isScreenLocked else { return }
+                haptics.tick(on: device)
+                appSwitcher.step(forward: isNext)
+            case .desktops:
+                run(Assignment(action: .keys, keys: isNext ? .nextDesktop : .previousDesktop), step: index, on: device)
+            case .twoButtons, .threeButtons, .fourButtons, .page:
+                break
             }
-        case .tap(let edge):
-            let assignment = settings.config[edge, .tap]
+        case .tap(let edge, let position):
+            let mode = config.mode(of: edge)
+            if mode == .page {
+                guard !actions.isScreenLocked else { return }
+                haptics.tick(on: device)
+                return pageJump.jump(to: PageJump.spot(forTapAt: position))
+            }
+            let assignment = config[edge, mode.gesture(forTapAt: position)]
             // As much as a slide does from one tick to the next.
             for index in 0..<assignment.action.stepsPerTick { run(assignment, step: index, on: device) }
         case .ended:
             pointer.release()
+            appSwitcher.finish()
         }
     }
 

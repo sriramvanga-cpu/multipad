@@ -54,10 +54,53 @@ enum Action: String, Codable, CaseIterable {
     var stepsPerTick: Int { alwaysRepeats ? 4 : 1 }
 }
 
+/// How an edge works.
+enum EdgeMode: String, Codable, CaseIterable {
+    case slide
+    case twoButtons, threeButtons, fourButtons
+    case apps, desktops, page
+
+    var title: String {
+        switch self {
+        case .slide: "Slide"
+        case .twoButtons: "2 buttons"
+        case .threeButtons: "3 buttons"
+        case .fourButtons: "4 buttons"
+        case .apps: "App switcher"
+        case .desktops: "Desktops"
+        case .page: "Page jump"
+        }
+    }
+
+    /// The gestures to choose an action for.
+    var gestures: [Gesture] {
+        switch self {
+        case .slide: [.forward, .backward, .tap]
+        case .twoButtons: [.button1, .button2]
+        case .threeButtons: [.button1, .button2, .button3]
+        case .fourButtons: [.button1, .button2, .button3, .button4]
+        case .apps, .desktops: [.tap]
+        case .page: []
+        }
+    }
+
+    var hasButtons: Bool { gestures.contains(.button1) }
+
+    /// Which gesture a tap is, from 0 at the left or top end of the edge to 1 at the other.
+    func gesture(forTapAt position: Double) -> Gesture {
+        hasButtons ? gestures[min(Int(position * Double(gestures.count)), gestures.count - 1)] : .tap
+    }
+}
+
 struct KeyCombo: Codable, Equatable {
     var keyCode: UInt16
     var modifiers: UInt
     var label: String
+
+    /// How macOS moves between desktops. Arrow keys always carry the Fn flag.
+    static let nextDesktop = KeyCombo(keyCode: 124, modifiers: controlArrow, label: "⌃→")
+    static let previousDesktop = KeyCombo(keyCode: 123, modifiers: controlArrow, label: "⌃←")
+    private static let controlArrow = UInt(CGEventFlags([.maskControl, .maskSecondaryFn, .maskNumericPad]).rawValue)
 }
 
 /// What one gesture does. Details stay filled in when the action changes, so switching back and
@@ -83,13 +126,13 @@ enum HoldKey: String, Codable, CaseIterable {
     }
 
     /// Reads the key itself. Arrow keys and Page Up and Down also set the "fn" modifier flag.
+    ///
+    /// The session's own state is wrong for a moment whenever Multipad presses other keys.
     var isDown: Bool {
-        keyCodes.contains { CGEventSource.keyState(.combinedSessionState, key: $0) }
+        keyCodes.contains { CGEventSource.keyState(.hidSystemState, key: $0) }
     }
 }
 
-// shortcut: saved settings from before a new field was added won't decode and are reset, write
-// init(from:) with defaults before adding one.
 struct Config: Codable, Equatable {
     var assignments: [Edge: [Gesture: Assignment]] = [
         .right: [
@@ -107,6 +150,9 @@ struct Config: Codable, Equatable {
             .tap: Assignment(action: .playPause),
         ],
     ]
+    /// Edges that aren't listed are for sliding. Each mode has its own gestures, so switching to
+    /// another one and back loses nothing.
+    var modes: [Edge: EdgeMode] = [.top: .apps]
     var holdKeys: Set<HoldKey> = [.fn]
     var edgeWidth = 15.0
     var stepDistance = 4.0
@@ -116,10 +162,46 @@ struct Config: Codable, Equatable {
         set { assignments[edge, default: [:]][gesture] = newValue }
     }
 
+    func mode(of edge: Edge) -> EdgeMode { modes[edge] ?? .slide }
+
     var edgesInUse: Set<Edge> {
         Set(Edge.allCases.filter { edge in
-            Gesture.allCases.contains { self[edge, $0].action != .none }
+            [.apps, .desktops, .page].contains(mode(of: edge)) || uses(edge) { $0 != .none }
         })
+    }
+
+    /// Switching desktops presses keys too.
+    var pressesKeys: Bool {
+        Edge.allCases.contains { edge in mode(of: edge) == .desktops || uses(edge) { $0 == .keys } }
+    }
+
+    var jumpsOnPages: Bool { Edge.allCases.contains { mode(of: $0) == .page } }
+
+    private func uses(_ edge: Edge, where matches: (Action) -> Bool) -> Bool {
+        mode(of: edge).gestures.contains { matches(self[edge, $0].action) }
+    }
+
+    /// How far a finger slides from one step to the next. Overshooting an app or a desktop is more
+    /// annoying than a bit of volume, so those are further apart.
+    func stepDistance(on edge: Edge, _ gesture: Gesture) -> Double {
+        switch mode(of: edge) {
+        case .apps: stepDistance * 2
+        case .desktops: stepDistance * 5
+        default: stepDistance / Double(self[edge, gesture].action.stepsPerTick)
+        }
+    }
+}
+
+extension Config {
+    init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        assignments = try saved.decode([Edge: [Gesture: Assignment]].self, forKey: .assignments)
+        // Version 1.0 had no modes. Give later additions a fallback too, or everyone's settings are reset.
+        modes = try saved.decodeIfPresent([Edge: EdgeMode].self, forKey: .modes) ?? [:]
+        holdKeys = try saved.decode(Set<HoldKey>.self, forKey: .holdKeys)
+        edgeWidth = try saved.decode(Double.self, forKey: .edgeWidth)
+        stepDistance = try saved.decode(Double.self, forKey: .stepDistance)
     }
 }
 

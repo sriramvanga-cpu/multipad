@@ -5,9 +5,21 @@ struct SettingsView: View {
     @State private var edge = Edge.right
     @State private var shortcuts: [String] = []
     @State private var canPressKeys = CGPreflightPostEventAccess()
+    @State private var canFindPages = AXIsProcessTrusted()
 
-    private var usesKeys: Bool {
-        settings.config.assignments.values.contains { $0.values.contains { $0.action == .keys } }
+    private var lacksPermission: Bool {
+        settings.config.pressesKeys && !canPressKeys || settings.config.jumpsOnPages && !canFindPages
+    }
+
+    private var mode: Binding<EdgeMode> {
+        Binding { settings.config.mode(of: edge) } set: {
+            settings.config.modes[edge] = $0
+            // Shows macOS's own question.
+            if $0 == .desktops && !canPressKeys { CGRequestPostEventAccess() }
+            if $0 == .page && !canFindPages {
+                AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+            }
+        }
     }
 
     var body: some View {
@@ -16,14 +28,21 @@ struct SettingsView: View {
                 TrackpadPicture(config: settings.config, selection: $edge)
             }
             Section(edge.title) {
-                ForEach(edge.gestures, id: \.self) { gesture in
+                Picker(selection: mode) {
+                    ForEach(EdgeMode.allCases, id: \.self) { Text($0.title) }
+                } label: {
+                    Text("Mode")
+                    if let help = edge.help(for: mode.wrappedValue) { Text(help) }
+                }
+                ForEach(edge.gestures(in: mode.wrappedValue), id: \.self) { gesture in
                     GestureRows(
-                        title: edge.title(of: gesture), canRepeat: gesture != .tap, shortcuts: shortcuts,
+                        title: edge.title(of: gesture, in: mode.wrappedValue),
+                        canRepeat: [.forward, .backward].contains(gesture), shortcuts: shortcuts,
                         assignment: $settings.config[edge, gesture]
                     )
                 }
             }
-            if usesKeys && !canPressKeys {
+            if lacksPermission {
                 Section { PermissionHelp() }
             }
             Section("All edges") {
@@ -42,6 +61,7 @@ struct SettingsView: View {
         // Either may have changed while another app was in front.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             canPressKeys = CGPreflightPostEventAccess()
+            canFindPages = AXIsProcessTrusted()
             Task { shortcuts = await installedShortcuts() }
         }
     }
@@ -82,8 +102,9 @@ private struct TrackpadPicture: View {
 
     var body: some View {
         ZStack {
-            Text("Hold \(keyNames),\nthen slide along an edge or tap it.")
+            Text("Hold \(keyNames),\nthen slide along an edge or tap it.\nClick one here to change it.")
                 .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.7)
                 .foregroundStyle(.secondary)
                 .padding(stripWidth + 12)
             ForEach(Edge.allCases, id: \.self, content: strip)
@@ -107,21 +128,37 @@ private struct TrackpadPicture: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(edge.title)
-        .accessibilityValue(edge.gestures.map { "\(edge.title(of: $0)): \(config[edge, $0].action.title)" }.joined(separator: ", "))
+        .accessibilityValue(description(of: edge))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
+    private func description(of edge: Edge) -> String {
+        let mode = config.mode(of: edge)
+        return ([mode.title] + edge.gestures(in: mode).map { "\(edge.title(of: $0, in: mode)): \(config[edge, $0].action.title)" })
+            .joined(separator: ", ")
+    }
+
     private func symbols(on edge: Edge) -> some View {
-        let layout = edge.isSide ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 26))
-        return layout {
-            ForEach(edge.gestures, id: \.self) { gesture in
-                let action = config[edge, gesture].action
-                Image(systemName: action.symbol)
-                    .opacity(action == .none ? 0.4 : 1)
+        let mode = config.mode(of: edge), isSide = edge.isSide
+        let symbols = mode.symbols(around: edge.gestures(in: mode).map { config[edge, $0].action.symbol })
+        // Where to tap matters for these, so they show it.
+        let isSpread = mode.hasButtons || mode == .page
+        let spacing = isSpread ? 0.0 : isSide ? 14 : 26
+        return (isSide ? AnyLayout(VStackLayout(spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))) {
+            ForEach(symbols.indices, id: \.self) { index in
+                if mode.hasButtons && index > 0 {
+                    Rectangle().fill(.background).frame(width: isSide ? nil : 2, height: isSide ? 2 : nil)
+                }
+                Image(systemName: symbols[index])
+                    .opacity(symbols[index] == Action.none.symbol ? 0.4 : 1)
                     .frame(width: 22, height: 22)
+                    .frame(maxWidth: isSpread && !isSide ? .infinity : nil, maxHeight: isSpread && isSide ? .infinity : nil)
+                    // Keeps the outer ones out of the corners.
+                    .padding(isSide ? .top : .leading, isSpread && index == 0 ? stripWidth / 2 : 0)
+                    .padding(isSide ? .bottom : .trailing, isSpread && index == symbols.count - 1 ? stripWidth / 2 : 0)
             }
         }
-        .frame(width: edge.isSide ? stripWidth : nil, height: edge.isSide ? nil : stripWidth)
+        .frame(width: isSide ? stripWidth : nil, height: isSide ? nil : stripWidth)
     }
 }
 
@@ -233,8 +270,9 @@ private struct PermissionHelp: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Keyboard shortcuts need your permission", systemImage: "exclamationmark.triangle.fill").font(.headline)
-            Text("macOS protects apps from pressing keys for you. \(steps) Everything else works without it.")
+            Label("Keyboard shortcuts, desktops and page jumps need permission", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+            Text("macOS protects apps from pressing keys and scrolling for you. \(steps) Everything else works without it.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open System Settings") {
@@ -277,13 +315,47 @@ private extension Edge {
     }
 
     /// From top to bottom on the sides, and from left to right along the top and bottom.
-    var gestures: [Gesture] { isSide ? [.forward, .tap, .backward] : [.backward, .tap, .forward] }
+    func gestures(in mode: EdgeMode) -> [Gesture] {
+        guard mode == .slide else { return mode.gestures }
+        return isSide ? [.forward, .tap, .backward] : [.backward, .tap, .forward]
+    }
 
-    func title(of gesture: Gesture) -> String {
+    func title(of gesture: Gesture, in mode: EdgeMode) -> String {
         switch gesture {
         case .forward: isSide ? "Slide up" : "Slide right"
         case .backward: isSide ? "Slide down" : "Slide left"
         case .tap: "Tap"
+        case .button1: isSide ? "Top" : "Left"
+        case mode.gestures.last: isSide ? "Bottom" : "Right"
+        case .button2 where mode == .fourButtons: isSide ? "Upper middle" : "Left middle"
+        case .button3 where mode == .fourButtons: isSide ? "Lower middle" : "Right middle"
+        default: "Middle"
+        }
+    }
+
+    func help(for mode: EdgeMode) -> String? {
+        switch mode {
+        case .slide, .twoButtons, .threeButtons, .fourButtons:
+            nil
+        case .apps:
+            "Slide \(isSide ? "down or up" : "right or left") through your open apps, and lift your finger to switch."
+        case .desktops:
+            "Slide \(isSide ? "down or up" : "right or left") to move between desktops and full-screen apps."
+        case .page:
+            isSide ? "Tap the top for the top of a page, the bottom for its bottom, or anywhere in between."
+                : "Tap the left end for the top of a page, the right end for its bottom, or anywhere in between."
+        }
+    }
+}
+
+private extension EdgeMode {
+    /// What an edge shows, from its left or top end to the other. The actions are in the middle.
+    func symbols(around actions: [String]) -> [String] {
+        switch self {
+        case .slide, .twoButtons, .threeButtons, .fourButtons: actions
+        case .apps: ["chevron.left.square.fill"] + actions + ["chevron.right.square.fill"]
+        case .desktops: ["rectangle.lefthalf.inset.filled.arrow.left"] + actions + ["rectangle.righthalf.inset.filled.arrow.right"]
+        case .page: ["arrow.up.to.line", "doc.text.fill", "arrow.down.to.line"]
         }
     }
 }

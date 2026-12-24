@@ -6,7 +6,7 @@ final class Actions {
     private typealias SendMediaCommand = @convention(c) (Int32, CFDictionary?) -> Bool
     private let sendMediaCommand: SendMediaCommand? = privateFunction("MRMediaRemoteSendCommand", in: "PrivateFrameworks/MediaRemote")
 
-    private let levelDisplay = LevelDisplay()
+    let levelDisplay = LevelDisplay()
     private let externalDisplay = ExternalDisplay()
     private var volume = SmallSteps()
     private var waitingVolumeSteps = 0
@@ -31,7 +31,7 @@ final class Actions {
         }
     }
 
-    private var isScreenLocked: Bool {
+    var isScreenLocked: Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
@@ -95,13 +95,8 @@ final class Actions {
         guard CGPreflightPostEventAccess() else {
             return levelDisplay.show("keyboard.fill", message: "Multipad needs permission to press keys. See its settings.")
         }
-        // A private source and exact modifiers keep the key you're holding out of the shortcut.
-        let source = CGEventSource(stateID: .privateState)
-        for isDown in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: keys.keyCode, keyDown: isDown)
-            event?.flags = CGEventFlags(rawValue: UInt64(keys.modifiers))
-            event?.post(tap: .cghidEventTap)
-        }
+        CGEvent.send([true, false].map { CGEvent(keyboardEventSource: nil, virtualKey: keys.keyCode, keyDown: $0) },
+                     holding: CGEventFlags(rawValue: UInt64(keys.modifiers)))
     }
 
     /// Beeps if the program can't start or reports a failure.
@@ -114,6 +109,22 @@ final class Actions {
             if finished.terminationStatus != 0 { DispatchQueue.main.async { NSSound.beep() } }
         }
         do { try process.run() } catch { NSSound.beep() }
+    }
+}
+
+extension CGEvent {
+    /// Sends made-up events as if exactly these modifier keys were held, whatever you're holding.
+    static func send(_ events: [CGEvent?], holding modifiers: CGEventFlags) {
+        for event in events {
+            event?.flags = modifiers
+            event?.post(tap: .cgSessionEventTap)
+        }
+        // From here on, macOS believes that those keys are held. After Control-arrow, your next click
+        // would be a right click. The state below the session still has the real keys.
+        let real = CGEvent(source: nil)
+        real?.type = .flagsChanged
+        real?.flags = CGEventSource.flagsState(.hidSystemState)
+        real?.post(tap: .cgSessionEventTap)
     }
 }
 

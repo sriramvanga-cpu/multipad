@@ -5,21 +5,11 @@ import SwiftUI
 /// macOS only shows its own when the real keys are pressed, and pressing those needs permission.
 final class LevelDisplay {
     private let content = NSHostingView(rootView: LevelView(symbol: "", level: nil, message: ""))
-    private let panel = NSPanel.overlay(size: LevelView.size)
+    private let panel: NSPanel
     private var hiding: DispatchWorkItem?
 
     init() {
-        let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: LevelView.size))
-        background.material = .hudWindow
-        background.state = .active
-        background.wantsLayer = true
-        background.layer?.cornerRadius = LevelView.size.height / 2
-        background.layer?.masksToBounds = true
-        content.frame = background.bounds
-        background.addSubview(content)
-        panel.contentView = background
-        panel.ignoresMouseEvents = true
-        panel.hasShadow = true
+        panel = .hud(content, size: LevelView.size, cornerRadius: LevelView.size.height / 2)
         // Fades in and out.
         panel.animationBehavior = .utilityWindow
     }

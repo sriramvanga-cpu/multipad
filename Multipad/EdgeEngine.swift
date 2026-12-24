@@ -12,6 +12,8 @@ enum Gesture: String, Codable, CodingKeyRepresentable, CaseIterable {
     /// Down on the sides, left along the top and bottom.
     case backward
     case tap
+    /// From the left or the top.
+    case button1, button2, button3, button4
 }
 
 /// Turns finger positions into edge gestures.
@@ -29,7 +31,8 @@ struct EdgeEngine {
         case began
         /// `index` counts the steps of a slide from 0, whichever way they go.
         case step(Edge, Gesture, index: Int)
-        case tap(Edge)
+        /// `at` runs from 0 at the left or top end of the edge to 1 at the other.
+        case tap(Edge, at: Double)
         case ended
     }
 
@@ -121,7 +124,8 @@ struct EdgeEngine {
             guard let touch = touches.first(where: { $0.id == finger.start.id }) else {
                 guard mayTap(finger, at: time) else { continue }
                 waiting = []
-                return [.tap(finger.candidates[0])]
+                let edge = finger.candidates[0], start = finger.start
+                return [.tap(edge, at: edge.isSide ? 1 - start.y / size.height : start.x / size.width)]
             }
             let dx = touch.x - finger.start.x, dy = touch.y - finger.start.y
             guard hypot(dx, dy) >= Self.slideStart else {

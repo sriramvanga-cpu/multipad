@@ -66,12 +66,17 @@ struct EdgeEngineTests {
     }
 
     @Test func quickTouchTapsEvenIfItSlipsALittle() {
-        #expect(trace((60, 4), seconds: 0.1) == [.began, .tap(.bottom), .ended])
-        #expect(trace((60, 4), to: (62, 5), seconds: 0.1) == [.began, .tap(.bottom), .ended])
+        #expect(trace((61, 4), seconds: 0.1) == [.began, .tap(.bottom, at: 0.5), .ended])
+        #expect(trace((61, 4), to: (63, 5), seconds: 0.1) == [.began, .tap(.bottom, at: 0.5), .ended])
+    }
+
+    @Test func tapsTellHowFarFromTheLeftOrTheTop() {
+        #expect(trace((30.5, 70), seconds: 0.1) == [.began, .tap(.top, at: 0.25), .ended])
+        #expect(trace((4, 18.5), seconds: 0.1) == [.began, .tap(.left, at: 0.75), .ended])
     }
 
     @Test func tapSurvivesTheKeyLiftingFirst() {
-        #expect(trace((60, 4), seconds: 0.1, keyUpAt: 0.05) == [.began, .tap(.bottom), .ended])
+        #expect(trace((61, 4), seconds: 0.1, keyUpAt: 0.05) == [.began, .tap(.bottom, at: 0.5), .ended])
     }
 
     @Test func longPressDoesNothing() {
@@ -98,8 +103,8 @@ struct EdgeEngineTests {
     @Test func cornersFollowTheDirectionAndTapsTheNearestEdge() {
         #expect(trace((116, 70), to: (116, 49)) == slide(.right, .backward, steps: 5))
         #expect(trace((116, 70), to: (95, 70)) == slide(.top, .backward, steps: 5))
-        #expect(trace((116, 70), seconds: 0.1) == [.began, .tap(.top), .ended])
-        #expect(trace((119, 66), seconds: 0.1) == [.began, .tap(.right), .ended])
+        #expect(trace((116, 70), seconds: 0.1) == [.began, .tap(.top, at: 116 / 122), .ended])
+        #expect(trace((119, 66), seconds: 0.1) == [.began, .tap(.right, at: 1 - 66 / 74), .ended])
     }
 
     @Test func restingFingerDoesNotGetInTheWay() {
@@ -114,14 +119,14 @@ struct EdgeEngineTests {
         let thumb = EdgeEngine.Touch(id: 9, x: 60, y: 5)
         if landedBeforeTheKey { _ = engine.process([thumb], at: -1, armed: false) }
         #expect(trace((118, 20), to: (118, 41), resting: thumb, in: engine) == slide(.right, .forward, steps: 5))
-        #expect(trace((118, 37), seconds: 0.1, resting: thumb, in: engine) == [.began, .tap(.right), .ended])
+        #expect(trace((118, 37), seconds: 0.1, resting: thumb, in: engine) == [.began, .tap(.right, at: 0.5), .ended])
     }
 
     @Test func emptyEdgesStayOrdinary() {
         var engine = EdgeEngine()
         engine.edges = [.right]
         #expect(trace((60, 70), seconds: 0.1, in: engine) == [])
-        #expect(trace((116, 70), seconds: 0.1, in: engine) == [.began, .tap(.right), .ended])
+        #expect(trace((116, 70), seconds: 0.1, in: engine) == [.began, .tap(.right, at: 1 - 70 / 74), .ended])
     }
 
     @Test func fingerAlreadyRestingMaySlideButNotTap() {

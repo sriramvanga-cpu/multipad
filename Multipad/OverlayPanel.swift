@@ -16,4 +16,22 @@ extension NSPanel {
         panel.hidesOnDeactivate = false
         return panel
     }
+
+    /// An overlay that looks like macOS's own, such as the one for the volume.
+    static func hud(_ content: NSView, size: NSSize, cornerRadius: CGFloat) -> NSPanel {
+        let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        background.material = .hudWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = cornerRadius
+        background.layer?.masksToBounds = true
+        content.frame = background.bounds
+        content.autoresizingMask = [.width, .height]
+        background.addSubview(content)
+        let panel = overlay(size: size)
+        panel.contentView = background
+        panel.ignoresMouseEvents = true
+        panel.hasShadow = true
+        return panel
+    }
 }
